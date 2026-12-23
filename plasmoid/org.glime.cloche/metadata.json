@@ -1,0 +1,18 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "glime"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Cloche des notifications : tout l'historique, même d'avant un redémarrage",
+        "Icon": "preferences-desktop-notification-bell",
+        "Id": "org.glime.cloche",
+        "License": "MIT",
+        "Name": "Cloche",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

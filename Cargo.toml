@@ -1,0 +1,17 @@
+[package]
+name = "notifs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dbus = "0.9"
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+png = "0.18"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
