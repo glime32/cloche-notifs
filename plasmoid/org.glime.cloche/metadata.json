@@ -11,7 +11,7 @@
         "Id": "org.glime.cloche",
         "License": "MIT",
         "Name": "Cloche",
-        "Version": "1.0"
+        "Version": "1.1"
     },
     "KPackageStructure": "Plasma/Applet",
     "X-Plasma-API-Minimum-Version": "6.0"
