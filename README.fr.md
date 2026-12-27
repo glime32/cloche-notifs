@@ -10,6 +10,8 @@ Plasma oublie ses notifications quand on ferme la session. Ici, elles restent su
 
 ## Installer
 
+**Télécharger :** [dernière version](https://github.com/glime32/cloche-notifs/releases/latest), déjà compilé pour Linux x86-64.
+
 ```sh
 git clone https://github.com/glime32/cloche-notifs
 cd cloche-notifs

@@ -10,6 +10,8 @@ Plasma forgets its notifications when you log out. This keeps them on disk, and 
 
 ## Install
 
+**Download:** [latest release](https://github.com/glime32/cloche-notifs/releases/latest), built for Linux x86-64.
+
 ```sh
 git clone https://github.com/glime32/cloche-notifs
 cd cloche-notifs
