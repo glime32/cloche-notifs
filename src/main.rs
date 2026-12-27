@@ -5,12 +5,20 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dbus::arg::{PropMap, RefArg};
+use dbus::arg::{PropMap, RefArg, Variant};
 use dbus::channel::{BusType, Channel};
+use dbus::message::MessageType;
 use dbus::Message;
 use serde_json::{json, Map, Value};
 
 const REGLE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify'";
+// the answer carries the number Plasma gave, needed to show it again in full screen
+const REGLE_REPONSE: &str = "type='method_return',sender='org.freedesktop.Notifications'";
+const SERVEUR: &str = "org.freedesktop.Notifications";
+const CHEMIN: &str = "/org/freedesktop/Notifications";
+const COPIE: &str = "x-glime-copie";
+// its .desktop and its « ShowPopupsInDndMode » in plasmanotifyrc come from installer-notifs.sh
+const APPLI: &str = "helium-plein-ecran";
 const COTE_MAX: usize = 128;
 const COPIE_MAX: u64 = 1 << 20;
 const INVISIBLES: [char; 13] = [
@@ -98,66 +106,167 @@ fn ecouter() -> Result<(), Box<dyn Error>> {
         "org.freedesktop.DBus.Monitoring",
         "BecomeMonitor",
     )?
-    .append2(vec![REGLE], 0u32);
+    .append2(vec![REGLE, REGLE_REPONSE], 0u32);
     canal.send_with_reply_and_block(appel, Duration::from_secs(5))?;
 
+    let mut attente: Option<(u32, Option<String>, Notif)> = None;
+    let mut sortie: Option<Channel> = None;
     loop {
         if canal.read_write(None).is_err() || !canal.is_connected() {
             return Err("bus de session perdu".into());
         }
         while let Some(msg) = canal.pop_message() {
-            if let Some((entree, t)) = decrire(&msg, &images) {
+            if msg.msg_type() == MessageType::MethodReturn {
+                let destinataire = msg.destination().map(|d| d.to_string());
+                if attente.as_ref().is_some_and(|(n, qui, _)| msg.get_reply_serial() == Some(*n) && *qui == destinataire) {
+                    if let (Some((_, _, notif)), Some(id)) = (attente.take(), msg.get1::<u32>()) {
+                        // Plasma drops the notifications of a connection that closes: this one stays open
+                        if sortie.is_none() {
+                            sortie = Some(Channel::get_private(BusType::Session)?);
+                        }
+                        if let Some(Err(e)) = sortie.as_ref().map(|c| montrer(c, notif, id)) {
+                            eprintln!("notifs : plein écran : {e}");
+                            sortie = None;
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(n) = Notif::lire(&msg) else { continue };
+            if let Some((entree, t)) = decrire(&n, &images) {
                 ajouter(&entree, t)?;
+            }
+            if temoin_plein_ecran().is_some_and(|f| f.exists()) && a_montrer(&n) {
+                attente = msg.get_serial().map(|s| (s, msg.sender().map(|e| e.to_string()), n));
             }
         }
     }
 }
 
-fn decrire(msg: &Message, images: &Path) -> Option<(Value, i64)> {
-    if msg.member().as_deref() != Some("Notify") {
-        return None;
-    }
-    let mut it = msg.iter_init();
-    let app: String = it.read().ok()?;
-    let remplace: u32 = it.read().ok()?;
-    let icone: String = it.read().ok()?;
-    let titre: String = it.read().ok()?;
-    let texte: String = it.read().ok()?;
-    let _actions: Vec<String> = it.read().unwrap_or_default();
-    let indices: PropMap = it.read().unwrap_or_default();
+struct Notif {
+    app: String,
+    remplace: u32,
+    icone: String,
+    titre: String,
+    texte: String,
+    actions: Vec<String>,
+    indices: PropMap,
+    duree: i32,
+}
 
+impl Notif {
+    fn lire(msg: &Message) -> Option<Notif> {
+        if msg.member().as_deref() != Some("Notify") {
+            return None;
+        }
+        let mut it = msg.iter_init();
+        let n = Notif {
+            app: it.read().ok()?,
+            remplace: it.read().ok()?,
+            icone: it.read().ok()?,
+            titre: it.read().ok()?,
+            texte: it.read().ok()?,
+            actions: it.read().unwrap_or_default(),
+            indices: it.read().unwrap_or_default(),
+            duree: it.read().unwrap_or(-1),
+        };
+        (!n.indices.contains_key(COPIE)).then_some(n)
+    }
+
+    fn chaine(&self, cle: &str) -> Option<&str> {
+        self.indices.get(cle).and_then(|v| v.0.as_str()).filter(|s| !s.is_empty())
+    }
+}
+
+// The bell widget creates it while a full screen window is the only reason Plasma stays quiet.
+fn temoin_plein_ecran() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("notifs-plein-ecran"))
+}
+
+fn plein_ecran(oui: bool) -> Result<(), Box<dyn Error>> {
+    let f = temoin_plein_ecran().ok_or("XDG_RUNTIME_DIR absent")?;
+    if oui {
+        fs::write(f, "")?;
+    } else if f.exists() {
+        fs::remove_file(f)?;
+    }
+    Ok(())
+}
+
+// ~/.config/notifs/plein-ecran, one per line: a site, then the name to find in the title ("web.whatsapp.com Alice").
+fn a_montrer(n: &Notif) -> bool {
+    let base = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"),
+    };
+    let regles = fs::read_to_string(base.join("notifs/plein-ecran")).unwrap_or_default();
+    concerne(&regles, n.chaine("x-kde-origin-name").unwrap_or(""), &n.titre)
+}
+
+fn concerne(regles: &str, origine: &str, titre: &str) -> bool {
+    let mots = |s: &str| -> Vec<String> {
+        propre(s).to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).map(String::from).collect()
+    };
+    let titre = mots(titre);
+    regles.lines().filter_map(|l| l.trim().split_once(char::is_whitespace)).any(|(site, nom)| {
+        let nom = mots(nom);
+        site == origine && !nom.is_empty() && titre.windows(nom.len()).any(|m| m == nom)
+    })
+}
+
+// Same notification, same number, but from an application that Plasma lets through while it stays quiet.
+// A second one would be refused as a duplicate, and its clicks would not reach the sender.
+fn montrer(canal: &Channel, mut n: Notif, id: u32) -> Result<(), Box<dyn Error>> {
+    let appeler = |m: Message| canal.send_with_reply_and_block(m, Duration::from_secs(5));
+    let muet = Message::new_method_call(SERVEUR, CHEMIN, "org.freedesktop.DBus.Properties", "Get")?.append2(SERVEUR, "Inhibited");
+    if appeler(muet)?.get1::<Variant<bool>>().is_none_or(|v| !v.0) {
+        return Ok(());
+    }
+    n.indices.insert("desktop-entry".into(), Variant(Box::new(APPLI.to_string())));
+    n.indices.insert(COPIE.into(), Variant(Box::new(true)));
+    appeler(
+        Message::new_method_call(SERVEUR, CHEMIN, SERVEUR, "Notify")?
+            .append3(n.app, id, n.icone)
+            // Plasma refuses the same title and text twice within a second: an invisible character tells them apart
+            .append3(n.titre + "\u{200b}", n.texte, n.actions)
+            .append2(n.indices, n.duree),
+    )?;
+    Ok(())
+}
+
+fn decrire(n: &Notif, images: &Path) -> Option<(Value, i64)> {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
     let mut e = Map::new();
     e.insert("t".into(), json!(t));
-    e.insert("app".into(), json!(propre(&app)));
-    e.insert("titre".into(), json!(propre(&titre)));
-    e.insert("texte".into(), json!(propre(&texte)));
-    if !icone.is_empty() {
-        let copie = copier(&icone, images);
-        e.insert("icone".into(), json!(copie.unwrap_or(icone)));
+    e.insert("app".into(), json!(propre(&n.app)));
+    e.insert("titre".into(), json!(propre(&n.titre)));
+    e.insert("texte".into(), json!(propre(&n.texte)));
+    if !n.icone.is_empty() {
+        let copie = copier(&n.icone, images);
+        e.insert("icone".into(), json!(copie.unwrap_or_else(|| n.icone.clone())));
     }
-    if remplace != 0 {
-        e.insert("remplace".into(), json!(remplace));
+    if n.remplace != 0 {
+        e.insert("remplace".into(), json!(n.remplace));
     }
-    let chaine = |cle: &str| indices.get(cle).and_then(|v| v.0.as_str()).filter(|s| !s.is_empty());
-    if let Some(d) = chaine("desktop-entry") {
+    if let Some(d) = n.chaine("desktop-entry") {
         e.insert("desktop".into(), json!(d));
     }
     // site of a browser notification ("web.example.com"), so the bell can go back to its tab
-    if let Some(o) = chaine("x-kde-origin-name") {
+    if let Some(o) = n.chaine("x-kde-origin-name") {
         e.insert("origine".into(), json!(propre(o)));
     }
-    let brute = ["image-data", "image_data", "icon_data"].iter().find_map(|k| indices.get(*k));
+    let brute = ["image-data", "image_data", "icon_data"].iter().find_map(|k| n.indices.get(*k));
     let image = match brute {
         Some(v) => ecrire_png(&v.0, images),
-        None => chaine("image-path")
-            .or_else(|| chaine("image_path"))
+        None => n
+            .chaine("image-path")
+            .or_else(|| n.chaine("image_path"))
             .map(|i| copier(i, images).unwrap_or_else(|| i.to_string())),
     };
     if let Some(i) = image {
         e.insert("image".into(), json!(i));
     }
-    if let Some(u) = indices.get("urgency").and_then(|v| v.0.as_u64()) {
+    if let Some(u) = n.indices.get("urgency").and_then(|v| v.0.as_u64()) {
         e.insert("urgence".into(), json!(u));
     }
     Some((Value::Object(e), t))
@@ -440,10 +549,9 @@ fn fenetre(titre: &str) -> Result<(), Box<dyn Error>> {
     let bus = dbus::blocking::Connection::new_session()?;
     let kwin = bus.with_proxy("org.kde.KWin", "/Scripting", Duration::from_secs(2));
     let decharger = || kwin.method_call::<(bool,), _, _, _>("org.kde.kwin.Scripting", "unloadScript", ("cloche-fenetre",));
-    let _ = decharger();
-    let (id,): (i32,) = kwin.method_call("org.kde.kwin.Scripting", "loadScript", (js.to_string_lossy().as_ref(), "cloche-fenetre"))?;
-    bus.with_proxy("org.kde.KWin", format!("/Scripting/Script{id}"), Duration::from_secs(2))
-        .method_call::<(), _, _, _>("org.kde.kwin.Script", "run", ())?;
+    // claude-focus lui trouve un numéro libre, sinon KWin lance parfois un autre script à sa place
+    let focus = PathBuf::from(std::env::var_os("HOME").ok_or("HOME absent")?).join(".local/bin/claude-focus");
+    std::process::Command::new(focus).args(["--script", "cloche-fenetre"]).arg(&js).status()?;
     std::thread::sleep(Duration::from_millis(200));
     let _ = decharger();
     let _ = fs::remove_file(js);
@@ -455,6 +563,7 @@ fn main() {
     let r = match args.first().map(String::as_str) {
         Some("--ecouter") => ecouter(),
         Some("--convertir") => convertir(),
+        Some("--plein-ecran") => plein_ecran(args.get(1).is_some_and(|a| a == "oui")),
         Some("--fenetre") => fenetre(args.get(1).map_or("", String::as_str)),
         Some("-h" | "--aide") => {
             println!("notifs              les 30 dernières notifications");
@@ -463,6 +572,7 @@ fn main() {
             println!("notifs discord      seulement celles qui contiennent « discord »");
             println!("notifs --ecouter    le démon qui remplit {}", dossier_mois().display());
             println!("notifs --convertir  ancien journal → un fichier par mois, images en double fusionnées");
+            println!("notifs --plein-ecran oui|non  dit par la cloche : seuls les noms de ~/.config/notifs/plein-ecran s'affichent");
             println!("notifs --fenetre T  met devant la fenêtre Claude de la notification « T »");
             Ok(())
         }
@@ -471,5 +581,23 @@ fn main() {
     if let Err(e) = r {
         eprintln!("notifs : {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod essais {
+    use super::concerne;
+
+    #[test]
+    fn noms_en_plein_ecran() {
+        let r = "messagerie.test Alice\nmessagerie.test Jean Paul\n\nseul\nautre.test \n";
+        assert!(concerne(r, "messagerie.test", "Ma Alice ❤️"));
+        assert!(concerne(r, "messagerie.test", "\u{2068}ALICE\u{2069}"));
+        assert!(concerne(r, "messagerie.test", "Jean Paul"));
+        assert!(!concerne(r, "messagerie.test", "Jean Pierre Paul"));
+        assert!(!concerne(r, "messagerie.test", "Malice"));
+        assert!(!concerne(r, "autre.test", "Alice"));
+        assert!(!concerne(r, "", "Alice"));
+        assert!(!concerne("", "messagerie.test", "Alice"));
     }
 }

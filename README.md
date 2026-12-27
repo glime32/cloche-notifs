@@ -21,4 +21,6 @@ cp -r plasmoid/org.glime.cloche ~/.local/share/plasma/plasmoids/
 
 Then add "Cloche" to the panel. Keep Plasma's own notification widget, even hidden: it is the one that displays the popups. You need Rust and Plasma 6. The interface is in French.
 
+Plasma stays quiet while a window is full screen. `sh installer-plein-ecran.sh web.example.com Alice` lets through the notifications of that site whose title contains “Alice”, and only those. “Do not disturb” and screen sharing stay silent.
+
 The history is plain text in `~/.local/share/notifs/journal/`, on your computer only. Notifications can hold private messages: delete the folder to forget them.

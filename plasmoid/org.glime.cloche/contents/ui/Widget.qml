@@ -61,6 +61,15 @@ Contenu {
         return (fin instanceof Date && !isNaN(fin) && fin > maintenant) || reglages.notificationsInhibitedByApplication;
     }
 
+    // Plasma se tait seulement à cause d'une fenêtre en plein écran : `notifs` montre alors les noms choisis
+    // (~/.config/notifs/plein-ecran). Jamais pendant « Ne pas déranger », un partage d'écran ou des écrans en miroir.
+    readonly property bool pleinEcran: reglages.fullscreenFocused && reglages.inhibitNotificationsWhenFullscreen && !dnd
+        && !(reglages.screensMirrored && reglages.inhibitNotificationsWhenScreensMirrored)
+    onPleinEcranChanged: direPleinEcran()
+    function direPleinEcran() {
+        lanceur.connectSource("notifs --plein-ecran " + (pleinEcran ? "oui" : "non"));
+    }
+
     readonly property bool tablette: Kirigami.Settings.tabletMode
 
     // Écart des icônes voisines (zone de notification) : serré, et large au doigt quand le PC est en tablette.
@@ -526,6 +535,7 @@ Contenu {
     }
 
     Component.onCompleted: {
+        direPleinEcran();
         const vu = Plasmoid.configuration.dernierVu;
         if (vu) {
             suivi.lastRead = new Date(vu);
