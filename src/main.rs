@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 const REGLE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify'";
 // the answer carries the number Plasma gave, needed to show it again in full screen
 const REGLE_REPONSE: &str = "type='method_return',sender='org.freedesktop.Notifications'";
+const REGLE_CLIC: &str = "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'";
 const SERVEUR: &str = "org.freedesktop.Notifications";
 const CHEMIN: &str = "/org/freedesktop/Notifications";
 const COPIE: &str = "x-glime-copie";
@@ -106,16 +107,26 @@ fn ecouter() -> Result<(), Box<dyn Error>> {
         "org.freedesktop.DBus.Monitoring",
         "BecomeMonitor",
     )?
-    .append2(vec![REGLE, REGLE_REPONSE], 0u32);
+    .append2(vec![REGLE, REGLE_REPONSE, REGLE_CLIC], 0u32);
     canal.send_with_reply_and_block(appel, Duration::from_secs(5))?;
 
     let mut attente: Option<(u32, Option<String>, Notif)> = None;
     let mut sortie: Option<Channel> = None;
+    let mut copies: HashSet<u32> = HashSet::new();
     loop {
         if canal.read_write(None).is_err() || !canal.is_connected() {
             return Err("bus de session perdu".into());
         }
         while let Some(msg) = canal.pop_message() {
+            if msg.msg_type() == MessageType::Signal {
+                // Helium gets the same signal and leaves the video for the conversation
+                if matches!(msg.get2::<u32, String>(), (Some(id), Some(a)) if a == "default" && copies.contains(&id)) && en_plein_ecran() {
+                    if let Some(Err(e)) = sortie.as_ref().map(pause) {
+                        eprintln!("notifs : pause : {e}");
+                    }
+                }
+                continue;
+            }
             if msg.msg_type() == MessageType::MethodReturn {
                 let destinataire = msg.destination().map(|d| d.to_string());
                 if attente.as_ref().is_some_and(|(n, qui, _)| msg.get_reply_serial() == Some(*n) && *qui == destinataire) {
@@ -127,6 +138,8 @@ fn ecouter() -> Result<(), Box<dyn Error>> {
                         if let Some(Err(e)) = sortie.as_ref().map(|c| montrer(c, notif, id)) {
                             eprintln!("notifs : plein écran : {e}");
                             sortie = None;
+                        } else {
+                            copies.insert(id);
                         }
                     }
                 }
@@ -136,7 +149,7 @@ fn ecouter() -> Result<(), Box<dyn Error>> {
             if let Some((entree, t)) = decrire(&n, &images) {
                 ajouter(&entree, t)?;
             }
-            if temoin_plein_ecran().is_some_and(|f| f.exists()) && a_montrer(&n) {
+            if en_plein_ecran() && a_montrer(&n) {
                 attente = msg.get_serial().map(|s| (s, msg.sender().map(|e| e.to_string()), n));
             }
         }
@@ -181,6 +194,10 @@ impl Notif {
 // The bell widget creates it while a full screen window is the only reason Plasma stays quiet.
 fn temoin_plein_ecran() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("notifs-plein-ecran"))
+}
+
+fn en_plein_ecran() -> bool {
+    temoin_plein_ecran().is_some_and(|f| f.exists())
 }
 
 fn plein_ecran(oui: bool) -> Result<(), Box<dyn Error>> {
@@ -231,6 +248,18 @@ fn montrer(canal: &Channel, mut n: Notif, id: u32) -> Result<(), Box<dyn Error>>
             .append3(n.titre + "\u{200b}", n.texte, n.actions)
             .append2(n.indices, n.duree),
     )?;
+    Ok(())
+}
+
+// Pause, never PlayPause: a video already paused stays that way.
+fn pause(canal: &Channel) -> Result<(), Box<dyn Error>> {
+    let noms = Message::new_method_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames")?;
+    let noms = canal.send_with_reply_and_block(noms, Duration::from_secs(5))?.read1::<Vec<String>>()?;
+    for lecteur in noms.iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.chromium.")) {
+        let ordre = Message::new_method_call(lecteur, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause")?;
+        canal.send(ordre).map_err(|_| "message refusé par le bus")?;
+    }
+    canal.flush();
     Ok(())
 }
 

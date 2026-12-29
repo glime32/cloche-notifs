@@ -17,7 +17,7 @@ ordre() {
 if [ "$1" = --retirer ]; then
     rm -f "$noms" "$appli"
     kwriteconfig6 --notify --file plasmanotifyrc --group Applications --group helium-plein-ecran --key ShowPopupsInDndMode --delete
-    for c in Description layer layerrule types wmclass wmclassmatch; do $regle --key $c --delete; done
+    for c in Description layer layerrule types wmclass wmclassmatch acceptfocus acceptfocusrule; do $regle --key $c --delete; done
     ordre retirer
     echo "Retiré : plus aucune notification en plein écran."
     exit 0
@@ -50,5 +50,8 @@ $regle --key layerrule 2
 $regle --key types 8192
 $regle --key wmclass plasmashell
 $regle --key wmclassmatch 2
+# au moindre appui, la bulle prend le focus : KDE croit le plein écran fini, la refait, et le clic se perd
+$regle --key acceptfocus false
+$regle --key acceptfocusrule 2
 ordre ajouter
 echo "En place."

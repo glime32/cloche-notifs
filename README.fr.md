@@ -21,6 +21,6 @@ cp -r plasmoid/org.glime.cloche ~/.local/share/plasma/plasmoids/
 
 Ajouter ensuite « Cloche » à la barre. Garder le widget de notifications de Plasma, même caché : c'est lui qui affiche les bulles. Il faut Rust et Plasma 6.
 
-En plein écran, Plasma se tait. `sh installer-plein-ecran.sh web.example.com Alice` laisse passer les notifications de ce site dont le titre contient « Alice », et elles seules. « Ne pas déranger » et le partage d'écran restent muets.
+En plein écran, Plasma se tait. `sh installer-plein-ecran.sh web.example.com Alice` laisse passer les notifications de ce site dont le titre contient « Alice », et elles seules. « Ne pas déranger » et le partage d'écran restent muets. Un clic sur la bulle met la vidéo en pause, puis le navigateur ouvre le message. Pour que ce clic arrive, l'installeur ajoute une règle KWin : les bulles de Plasma ne prennent plus le focus. On ne peut donc plus écrire une réponse dans une bulle ni en copier le texte.
 
 L'historique est du texte simple dans `~/.local/share/notifs/journal/`, sur le PC seulement. Une notification peut contenir un message privé : effacer le dossier pour tout oublier.
