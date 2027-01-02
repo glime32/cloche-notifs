@@ -85,8 +85,31 @@ Contenu {
     // La flèche de la zone de notification n'a aucun réglage : marge ôtée à son élément, pour 9 à 10 px après le
     // volume comme ailleurs. Si une version de Plasma le change, rien ne casse, l'écart de KDE revient.
     function rapprocher(item) {
-        if (item.arrowAnimationDuration !== undefined) item.Layout.leftMargin = tablette ? 0 : -3;
-        else for (let i = 0; i < item.children.length; i++) rapprocher(item.children[i]);
+        if (item.arrowAnimationDuration !== undefined) {
+            item.Layout.leftMargin = tablette ? 0 : -3;
+            fleche = item;
+        } else for (let i = 0; i < item.children.length; i++) rapprocher(item.children[i]);
+    }
+
+    // With a tray card open (volume, network…), KDE's arrow only closes it: reopen on the hidden icons.
+    property Item fleche: null
+    TapHandler {
+        id: clic
+        parent: root.fleche ?? root
+        enabled: root.fleche !== null
+        property bool surUneCarte: false
+        onPressedChanged: {
+            if (!pressed) return;
+            let zone = root.fleche;
+            while (zone && zone.hiddenLayout === undefined) zone = zone.parent;
+            surUneCarte = zone !== null && !zone.hiddenLayout.visible;
+        }
+        onTapped: rouvrir.start()
+        // later than the tray's own 100 ms resync, which would close it again
+        property Timer rouvrir: Timer {
+            interval: 150
+            onTriggered: if (clic.surUneCarte && root.fleche.wasExpanded) root.fleche.Accessible.pressAction()
+        }
     }
     onTabletteChanged: espacer()
     Timer {
